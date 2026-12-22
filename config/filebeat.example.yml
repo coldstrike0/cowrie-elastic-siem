@@ -1,0 +1,65 @@
+# Filebeat config for the Cowrie sensor (sanitized).
+# Replace <ELASTICSEARCH_HOST> and <CA_FINGERPRINT>. The API key lives in the
+# Filebeat keystore:  sudo filebeat keystore add ES_API_KEY   (format id:api_key)
+
+filebeat.inputs:
+  # Live Cowrie log plus its daily rotations
+  - type: filestream
+    id: cowrie-live
+    paths:
+      - /srv/cowrie/var/log/cowrie/cowrie.json*
+    exclude_files: ['\.gz$']
+    prospector.scanner.fingerprint.enabled: true
+    file_identity.fingerprint: ~
+    parsers:
+      - ndjson:
+          target: "cowrie"
+          add_error_key: true
+    fields:
+      sensor: funhouse
+    fields_under_root: true
+
+  # One-time backfill: deduplicated daily files staged with hard links
+  - type: filestream
+    id: cowrie-backfill
+    paths:
+      - /srv/cowrie/backfill/cowrie.json.*
+    exclude_files: ['\.gz$']
+    prospector.scanner.fingerprint.enabled: true
+    file_identity.fingerprint: ~
+    parsers:
+      - ndjson:
+          target: "cowrie"
+          add_error_key: true
+    fields:
+      sensor: funhouse
+      backfill: true
+    fields_under_root: true
+
+processors:
+  # Event time comes from Cowrie, not from when Filebeat read the line
+  - timestamp:
+      field: cowrie.timestamp
+      # Cowrie on this sensor writes local time with a 'Z' label
+      timezone: 'America/Edmonton'
+      layouts:
+        - '2006-01-02T15:04:05.999999Z'
+        - '2006-01-02T15:04:05Z'
+      test:
+        - '2026-12-11T18:58:49.123456Z'
+  # Copy Cowrie fields into ECS fields used by Elastic Security
+  - copy_fields:
+      fields:
+        - from: cowrie.src_ip
+          to: source.ip
+        - from: cowrie.url
+          to: url.full
+        - from: cowrie.shasum
+          to: file.hash.sha256
+      fail_on_error: false
+      ignore_missing: true
+
+output.elasticsearch:
+  hosts: ["https://<ELASTICSEARCH_HOST>:9200"]
+  api_key: "${ES_API_KEY}"
+  ssl.ca_trusted_fingerprint: "<CA_FINGERPRINT>"
